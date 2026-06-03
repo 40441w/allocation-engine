@@ -10,10 +10,9 @@ from __future__ import annotations
 import lightgbm as lgb
 import numpy as np
 import pandas as pd
-from sqlalchemy import text
 
 import config
-from db.init_db import get_engine
+from allocation_engine.adapters.repository_sql import create_repository
 from forecast.features import build_features, feature_columns
 
 
@@ -28,14 +27,6 @@ def _latest_price(sales: pd.DataFrame) -> pd.DataFrame:
     return last
 
 
-def _load_tables(engine) -> dict[str, pd.DataFrame]:
-    return {
-        "sales": pd.read_sql(text("SELECT * FROM sales"), engine, parse_dates=["dt"]),
-        "skus": pd.read_sql(text("SELECT * FROM skus"), engine),
-        "stores": pd.read_sql(text("SELECT * FROM stores"), engine),
-    }
-
-
 def _load_model(cfg=config):
     return lgb.Booster(model_file=str(cfg.MODEL_PATH))
 
@@ -46,9 +37,8 @@ def predict_all(model=None, horizon: int | None = None, cfg=config) -> pd.DataFr
     if model is None:
         model = _load_model(cfg)
 
-    engine = get_engine(cfg)
-    tables = _load_tables(engine)
-    sales, skus, stores = tables["sales"], tables["skus"], tables["stores"]
+    repo = create_repository()
+    sales, skus, stores = repo.load_sales(), repo.load_skus(), repo.load_stores()
     sales["dt"] = pd.to_datetime(sales["dt"])
 
     last_date = sales["dt"].max()

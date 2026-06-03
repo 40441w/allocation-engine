@@ -7,10 +7,9 @@ are optional — when omitted the tools return aggregate views.
 from __future__ import annotations
 
 import pandas as pd
-from sqlalchemy import text
 
 import config
-from db.init_db import get_engine
+from allocation_engine.adapters.repository_sql import create_repository
 from forecast.predict import aggregate_demand, predict_all
 from optimize.allocate import flag_clearance, optimize_allocation
 
@@ -33,20 +32,8 @@ def query_sales(
     sku_id = _to_int_or_none(sku_id)
     store_id = _to_int_or_none(store_id)
 
-    engine = get_engine()
-    where = ["dt >= (SELECT DATE_SUB(MAX(dt), INTERVAL :days DAY) FROM sales)"]
-    params: dict = {"days": int(days)}
-    if engine.url.get_backend_name() == "sqlite":
-        where = ["dt >= (SELECT date(MAX(dt), '-' || :days || ' day') FROM sales)"]
-    if sku_id is not None:
-        where.append("sku_id = :sku_id")
-        params["sku_id"] = sku_id
-    if store_id is not None:
-        where.append("store_id = :store_id")
-        params["store_id"] = store_id
-
-    sql = f"SELECT dt, store_id, sku_id, qty, price, on_promo FROM sales WHERE {' AND '.join(where)}"
-    df = pd.read_sql(text(sql), engine, params=params)
+    repo = create_repository()
+    df = repo.query_recent_sales(sku_id=sku_id, store_id=store_id, days=int(days))
     if df.empty:
         return {"rows": [], "summary": {"total_qty": 0, "days": days}}
 
@@ -73,9 +60,9 @@ def forecast_demand(
     preds = predict_all(horizon=int(horizon))
 
     if city or category:
-        engine = get_engine()
-        stores = pd.read_sql(text("SELECT store_id, city FROM stores"), engine)
-        skus = pd.read_sql(text("SELECT sku_id, category FROM skus"), engine)
+        repo = create_repository()
+        stores = repo.load_stores()[["store_id", "city"]]
+        skus = repo.load_skus()[["sku_id", "category"]]
         preds = preds.merge(stores, on="store_id").merge(skus, on="sku_id")
         if city:
             preds = preds[preds["city"] == city]
@@ -102,25 +89,9 @@ def forecast_demand(
 
 
 def _load_optimization_inputs():
-    engine = get_engine()
-    stores_df = pd.read_sql(text("SELECT * FROM stores"), engine)
-    skus_df = pd.read_sql(text("SELECT * FROM skus"), engine)
-    inv_df = pd.read_sql(text("SELECT * FROM inventory"), engine)
-
-    stores = {
-        int(r.store_id): {"capacity": int(r.capacity), "city": r.city, "name": r.store_name}
-        for r in stores_df.itertuples()
-    }
-    skus = {
-        int(r.sku_id): {
-            "margin": float(r.list_price) - float(r.buyout_cost),
-            "category": r.category,
-            "name": r.sku_name,
-        }
-        for r in skus_df.itertuples()
-    }
-    inventory = {(int(r.store_id), int(r.sku_id)): int(r.on_hand) for r in inv_df.itertuples()}
-    return stores, skus, inventory
+    """从仓储取优化所需主数据与库存（形状与优化器输入契约一致）。"""
+    repo = create_repository()
+    return repo.store_map(), repo.sku_map(), repo.inventory_map()
 
 
 def recommend_transfer() -> dict:

@@ -8,10 +8,9 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 from lightgbm import LGBMRegressor
-from sqlalchemy import text
 
 import config
-from db.init_db import get_engine
+from allocation_engine.adapters.repository_sql import create_repository
 from forecast.baseline import seasonal_naive_on_validation
 from forecast.features import build_features, feature_columns, categorical_columns
 
@@ -23,14 +22,6 @@ def _wmape(actual: np.ndarray, pred: np.ndarray) -> float:
     if denom == 0:
         return float("inf")
     return float(np.abs(pred - actual).sum() / denom)
-
-
-def _load_tables(engine) -> dict[str, pd.DataFrame]:
-    return {
-        "sales": pd.read_sql(text("SELECT * FROM sales"), engine, parse_dates=["dt"]),
-        "skus": pd.read_sql(text("SELECT * FROM skus"), engine),
-        "stores": pd.read_sql(text("SELECT * FROM stores"), engine),
-    }
 
 
 def train_model(df_features: pd.DataFrame, cfg=config) -> dict:
@@ -70,9 +61,8 @@ def train_model(df_features: pd.DataFrame, cfg=config) -> dict:
 
 
 def main(cfg=config) -> dict:
-    engine = get_engine(cfg)
-    tables = _load_tables(engine)
-    sales, skus, stores = tables["sales"], tables["skus"], tables["stores"]
+    repo = create_repository()
+    sales, skus, stores = repo.load_sales(), repo.load_skus(), repo.load_stores()
 
     feats = build_features(sales, skus, stores)
     result = train_model(feats, cfg)
