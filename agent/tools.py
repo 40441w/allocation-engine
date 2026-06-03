@@ -129,7 +129,7 @@ def recommend_transfer() -> dict:
     demand = aggregate_demand(preds)
     stores, skus, inventory = _load_optimization_inputs()
 
-    result = optimize_allocation(
+    plan = optimize_allocation(
         demand=demand,
         inventory=inventory,
         stores=stores,
@@ -140,12 +140,12 @@ def recommend_transfer() -> dict:
         },
     )
 
-    # decorate transfers with human-readable names
-    for tr in result["transfers"]:
-        tr["from_store_name"] = stores[tr["from_store"]]["name"]
-        tr["to_store_name"] = stores[tr["to_store"]]["name"]
-        tr["sku_name"] = skus[tr["sku_id"]]["name"]
-    return result
+    # 用主数据装饰裸 ID -> 人类可读名称，再序列化为 dict 供 LLM round-trip。
+    for tr in plan.transfers:
+        tr.from_store_name = stores[tr.from_store]["name"]
+        tr.to_store_name = stores[tr.to_store]["name"]
+        tr.sku_name = skus[tr.sku_id]["name"]
+    return plan.to_dict()
 
 
 def recommend_clearance(threshold: float | None = None) -> dict:
@@ -156,10 +156,10 @@ def recommend_clearance(threshold: float | None = None) -> dict:
     stores, skus, inventory = _load_optimization_inputs()
     rows = flag_clearance(demand, inventory, threshold)
     for r in rows:
-        r["store_name"] = stores[r["store_id"]]["name"]
-        r["sku_name"] = skus[r["sku_id"]]["name"]
-        r["category"] = skus[r["sku_id"]]["category"]
-    return {"clearance": rows, "threshold": threshold, "count": len(rows)}
+        r.store_name = stores[r.store_id]["name"]
+        r.sku_name = skus[r.sku_id]["name"]
+        r.category = skus[r.sku_id]["category"]
+    return {"clearance": [r.to_dict() for r in rows], "threshold": threshold, "count": len(rows)}
 
 
 TOOL_REGISTRY = {
