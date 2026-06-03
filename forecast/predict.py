@@ -7,11 +7,11 @@ since the optimizer only needs aggregate quantities, not P&L per day.
 """
 from __future__ import annotations
 
-import lightgbm as lgb
 import numpy as np
 import pandas as pd
 
 import config
+from allocation_engine.adapters.model_registry_file import FileModelRegistry
 from allocation_engine.adapters.repository_sql import create_repository
 from forecast.features import build_features, feature_columns
 
@@ -28,7 +28,8 @@ def _latest_price(sales: pd.DataFrame) -> pd.DataFrame:
 
 
 def _load_model(cfg=config):
-    return lgb.Booster(model_file=str(cfg.MODEL_PATH))
+    # 经注册表加载最新模型；注册表为空时回退到 legacy MODEL_PATH（见 FileModelRegistry）。
+    return FileModelRegistry(cfg.MODEL_REGISTRY_DIR, cfg.MODEL_PATH).load_latest_model()
 
 
 def predict_all(model=None, horizon: int | None = None, cfg=config) -> pd.DataFrame:

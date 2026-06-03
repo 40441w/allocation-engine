@@ -1,7 +1,8 @@
 """Train LightGBM on time-split sales features, compare against baseline.
 
-Saves the booster to MODEL_PATH (see config). Prints WMAPE for both the
-model and the seasonal-naive baseline so AT-F1 can be checked at a glance.
+训练即「产出一个带元数据的新模型版本」：通过 ModelRegistry 保存（同时同步更新
+legacy 的 MODEL_PATH 指针），并打印 model 与 seasonal-naive baseline 的 WMAPE 对比
+（AT-F1）。
 """
 from __future__ import annotations
 
@@ -10,6 +11,7 @@ import pandas as pd
 from lightgbm import LGBMRegressor
 
 import config
+from allocation_engine.adapters.model_registry_file import FileModelRegistry
 from allocation_engine.adapters.repository_sql import create_repository
 from forecast.baseline import seasonal_naive_on_validation
 from forecast.features import build_features, feature_columns, categorical_columns
@@ -25,7 +27,10 @@ def _wmape(actual: np.ndarray, pred: np.ndarray) -> float:
 
 
 def train_model(df_features: pd.DataFrame, cfg=config) -> dict:
-    """Time-split fit; saves model; returns WMAPE comparison dict."""
+    """Time-split fit; 不直接落盘，返回训练好的 booster + 指标 + 训练元信息。
+
+    保存交由 main() 经 ModelRegistry 完成（带完整元数据），便于版本化与回溯。
+    """
     feat_cols = feature_columns()
     cat_cols = categorical_columns()
 
@@ -55,9 +60,14 @@ def train_model(df_features: pd.DataFrame, cfg=config) -> dict:
     pred = np.clip(model.predict(X_valid), 0, None)
     wmape_model = _wmape(y_valid.to_numpy(), pred)
 
-    model.booster_.save_model(str(cfg.MODEL_PATH))
-
-    return {"wmape_model": wmape_model, "valid_split_dt": split_dt}
+    return {
+        "booster": model.booster_,
+        "wmape_model": wmape_model,
+        "valid_split_dt": split_dt,
+        "feature_columns": feat_cols,
+        "n_train_rows": int(len(train)),
+        "n_valid_rows": int(len(valid)),
+    }
 
 
 def main(cfg=config) -> dict:
@@ -92,6 +102,21 @@ def main(cfg=config) -> dict:
         "wmape_baseline": round(wmape_baseline, 4),
         "improvement_pct": round(improvement, 2),
     }
+
+    # 训练 = 产出一个带元数据的新模型版本（注册表 save 时同步更新 MODEL_PATH 指针）。
+    registry = FileModelRegistry(cfg.MODEL_REGISTRY_DIR, cfg.MODEL_PATH)
+    metadata = {
+        "train_start": str(pd.to_datetime(sales["dt"]).min().date()),
+        "train_end": str(pd.to_datetime(sales["dt"]).max().date()),
+        "valid_split_dt": str(pd.to_datetime(result["valid_split_dt"]).date()),
+        "feature_columns": result["feature_columns"],
+        "n_train_rows": result["n_train_rows"],
+        "n_valid_rows": result["n_valid_rows"],
+        **summary,
+    }
+    version = registry.save(result["booster"], metadata)
+
+    summary["model_version"] = version
     print("[train] ", summary)
     return summary
 

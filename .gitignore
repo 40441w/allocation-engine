@@ -6,6 +6,8 @@ venv/
 .env
 *.db
 models/*.txt
+models/registry/
+logs/
 .idea/
 .vscode/
 .claude/settings.local.json

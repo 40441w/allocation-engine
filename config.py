@@ -19,7 +19,10 @@ except ImportError:
 ROOT_DIR = Path(__file__).resolve().parent
 MODELS_DIR = ROOT_DIR / "models"
 MODELS_DIR.mkdir(exist_ok=True)
-MODEL_PATH = MODELS_DIR / "lgb_model.txt"
+MODEL_PATH = MODELS_DIR / "lgb_model.txt"  # legacy「最新模型」指针，注册表 save 时同步更新
+MODEL_REGISTRY_DIR = MODELS_DIR / "registry"  # 带版本与元数据的模型注册表
+LOGS_DIR = ROOT_DIR / "logs"
+DECISION_LOG_PATH = LOGS_DIR / "decisions.jsonl"  # 预测/决策追加日志（JSONL）
 
 RANDOM_SEED = 42
 

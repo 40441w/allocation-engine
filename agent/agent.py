@@ -16,6 +16,40 @@ from typing import Any
 
 import config
 from agent.tools import TOOL_REGISTRY, TOOL_SCHEMAS
+from allocation_engine.adapters.decision_log_file import FileDecisionLog
+
+
+# 写入决策日志时只保留这些紧凑字段，避免把整段明细落盘。
+_LOG_KEYS = ("status", "objective_profit", "count", "threshold", "horizon")
+
+
+def _summarise_for_log(result: dict) -> dict:
+    if not isinstance(result, dict):
+        return {}
+    out = {k: result[k] for k in _LOG_KEYS if k in result}
+    if isinstance(result.get("summary"), dict):
+        out["summary"] = result["summary"]
+    if "error" in result:
+        out["error"] = result["error"]
+    return out
+
+
+def _record_decision(decision_log, question: str, name: str, args: dict, result: dict) -> None:
+    """尽力而为地记录一次工具决策；任何异常都吞掉，绝不影响主流程。"""
+    if decision_log is None:
+        return
+    try:
+        decision_log.record(
+            {
+                "tool": name,
+                "question": question,
+                "args": args,
+                "ok": isinstance(result, dict) and "error" not in result,
+                "result": _summarise_for_log(result),
+            }
+        )
+    except Exception:  # noqa: BLE001
+        pass
 
 
 SYSTEM_PROMPT = (
@@ -187,7 +221,7 @@ def _route_rule_based(user_message: str) -> tuple[str, dict]:
     return "recommend_transfer", {}
 
 
-def _execute_tool(name: str, raw_args: str | dict) -> dict:
+def _execute_tool(name: str, raw_args: str | dict, decision_log=None, question: str = "") -> dict:
     if isinstance(raw_args, str):
         try:
             args = json.loads(raw_args) if raw_args else {}
@@ -197,19 +231,23 @@ def _execute_tool(name: str, raw_args: str | dict) -> dict:
         args = raw_args or {}
     fn = TOOL_REGISTRY.get(name)
     if fn is None:
-        return {"error": f"unknown tool {name}"}
-    try:
-        return fn(**args)
-    except TypeError as e:
-        return {"error": f"bad args for {name}: {e}"}
-    except Exception as e:  # noqa: BLE001
-        return {"error": f"{name} raised {e.__class__.__name__}: {e}"}
+        result: dict = {"error": f"unknown tool {name}"}
+    else:
+        try:
+            result = fn(**args)
+        except TypeError as e:
+            result = {"error": f"bad args for {name}: {e}"}
+        except Exception as e:  # noqa: BLE001
+            result = {"error": f"{name} raised {e.__class__.__name__}: {e}"}
+    _record_decision(decision_log, question, name, args, result)
+    return result
 
 
 def _run_llm(user_message: str, history: list, cfg=config) -> dict:
     from openai import OpenAI
 
     client = OpenAI(api_key=cfg.DEEPSEEK_API_KEY, base_url=cfg.DEEPSEEK_BASE_URL)
+    decision_log = FileDecisionLog(cfg.DECISION_LOG_PATH)
 
     messages: list[dict] = [{"role": "system", "content": SYSTEM_PROMPT}]
     for h in history:
@@ -251,7 +289,7 @@ def _run_llm(user_message: str, history: list, cfg=config) -> dict:
 
         for tc in tool_calls:
             name = tc.function.name
-            result = _execute_tool(name, tc.function.arguments)
+            result = _execute_tool(name, tc.function.arguments, decision_log, user_message)
             charts.extend(_charts_from_tool(name, result))
             messages.append(
                 {
@@ -268,9 +306,10 @@ def _run_llm(user_message: str, history: list, cfg=config) -> dict:
     return {"text": final_text, "charts": charts}
 
 
-def _run_rule_based(user_message: str) -> dict:
+def _run_rule_based(user_message: str, cfg=config) -> dict:
+    decision_log = FileDecisionLog(cfg.DECISION_LOG_PATH)
     name, kwargs = _route_rule_based(user_message)
-    result = _execute_tool(name, kwargs)
+    result = _execute_tool(name, kwargs, decision_log, user_message)
     text = _summarise_rule_based(name, result)
     charts = _charts_from_tool(name, result)
     return {"text": text, "charts": charts}
@@ -283,10 +322,10 @@ def run_agent(user_message: str, history: list | None = None, cfg=config) -> dic
         try:
             return _run_llm(user_message, history, cfg)
         except Exception as e:  # noqa: BLE001
-            fallback = _run_rule_based(user_message)
+            fallback = _run_rule_based(user_message, cfg)
             fallback["text"] = f"[LLM 调用失败，已切换规则模式：{e.__class__.__name__}]\n\n" + fallback["text"]
             return fallback
-    return _run_rule_based(user_message)
+    return _run_rule_based(user_message, cfg)
 
 
 if __name__ == "__main__":

@@ -6,6 +6,8 @@
 """
 from __future__ import annotations
 
+from allocation_engine.ports.decision_log import DecisionLog
+from allocation_engine.ports.model_registry import ModelRegistry
 from allocation_engine.ports.repository import DataRepository
 
-__all__ = ["DataRepository"]
+__all__ = ["DataRepository", "DecisionLog", "ModelRegistry"]

@@ -5,6 +5,8 @@
 """
 from __future__ import annotations
 
+from allocation_engine.adapters.decision_log_file import FileDecisionLog
+from allocation_engine.adapters.model_registry_file import FileModelRegistry
 from allocation_engine.adapters.repository_sql import (
     MySQLRepository,
     SQLiteRepository,
@@ -13,6 +15,8 @@ from allocation_engine.adapters.repository_sql import (
 )
 
 __all__ = [
+    "FileDecisionLog",
+    "FileModelRegistry",
     "MySQLRepository",
     "SQLiteRepository",
     "SqlDataRepository",
