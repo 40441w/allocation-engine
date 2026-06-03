@@ -8,10 +8,13 @@ from __future__ import annotations
 
 import pandas as pd
 
-import config
 from allocation_engine.adapters.repository_sql import create_repository
-from forecast.predict import aggregate_demand, predict_all
-from optimize.allocate import flag_clearance, optimize_allocation
+from allocation_engine.capabilities import (
+    default_clearance_policy,
+    default_cost_model,
+    default_forecaster,
+    default_optimizer,
+)
 
 
 def _to_int_or_none(v):
@@ -53,11 +56,13 @@ def forecast_demand(
     city: str | None = None,
     category: str | None = None,
     horizon: int = 7,
+    forecaster=None,
 ) -> dict:
     """Return per-day predictions, optionally filtered."""
     sku_id = _to_int_or_none(sku_id)
     store_id = _to_int_or_none(store_id)
-    preds = predict_all(horizon=int(horizon))
+    forecaster = forecaster or default_forecaster()
+    preds = forecaster.predict_all(horizon=int(horizon)).to_frame()
 
     if city or category:
         repo = create_repository()
@@ -94,22 +99,19 @@ def _load_optimization_inputs():
     return repo.store_map(), repo.sku_map(), repo.inventory_map()
 
 
-def recommend_transfer() -> dict:
-    """Full pipeline: predict demand, run MILP, return transfer plan."""
-    preds = predict_all()
-    demand = aggregate_demand(preds)
-    stores, skus, inventory = _load_optimization_inputs()
+def recommend_transfer(forecaster=None, optimizer=None, cost_model=None) -> dict:
+    """Full pipeline: predict demand, run MILP, return transfer plan.
 
-    plan = optimize_allocation(
-        demand=demand,
-        inventory=inventory,
-        stores=stores,
-        skus=skus,
-        params={
-            "transfer_cost": config.TRANSFER_COST_PER_UNIT,
-            "holding_cost": config.HOLDING_COST_PER_UNIT,
-        },
-    )
+    四个能力（预测/优化/成本）通过参数注入，缺省走默认装配；改装配即可换实现，
+    本函数（调用方）无需改动。
+    """
+    forecaster = forecaster or default_forecaster()
+    optimizer = optimizer or default_optimizer()
+    cost_model = cost_model or default_cost_model()
+
+    demand = forecaster.predict_all().aggregate_demand()
+    stores, skus, inventory = _load_optimization_inputs()
+    plan = optimizer.optimize(demand, inventory, stores, skus, cost_model)
 
     # 用主数据装饰裸 ID -> 人类可读名称，再序列化为 dict 供 LLM round-trip。
     for tr in plan.transfers:
@@ -119,18 +121,19 @@ def recommend_transfer() -> dict:
     return plan.to_dict()
 
 
-def recommend_clearance(threshold: float | None = None) -> dict:
+def recommend_clearance(threshold: float | None = None, forecaster=None, clearance_policy=None) -> dict:
     """Flag (store, sku) pairs predicted to sell less than `threshold` of stock."""
-    threshold = float(threshold) if threshold is not None else config.CLEARANCE_SELLTHROUGH_THRESHOLD
-    preds = predict_all()
-    demand = aggregate_demand(preds)
+    forecaster = forecaster or default_forecaster()
+    policy = clearance_policy or default_clearance_policy(threshold)
+
+    demand = forecaster.predict_all().aggregate_demand()
     stores, skus, inventory = _load_optimization_inputs()
-    rows = flag_clearance(demand, inventory, threshold)
+    rows = policy.recommend(demand, inventory)
     for r in rows:
         r.store_name = stores[r.store_id]["name"]
         r.sku_name = skus[r.sku_id]["name"]
         r.category = skus[r.sku_id]["category"]
-    return {"clearance": [r.to_dict() for r in rows], "threshold": threshold, "count": len(rows)}
+    return {"clearance": [r.to_dict() for r in rows], "threshold": policy.threshold, "count": len(rows)}
 
 
 TOOL_REGISTRY = {

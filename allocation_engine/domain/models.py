@@ -163,6 +163,18 @@ class Forecast:
     def to_dict(self) -> dict[str, Any]:
         return {"predictions": [p.to_dict() for p in self.points]}
 
+    def to_frame(self):
+        """转成 DataFrame[store_id, sku_id, date, pred_qty]，供需要列式过滤的下游使用。
+
+        pandas 延迟导入，保持领域层在仅做对象操作时的轻量。
+        """
+        import pandas as pd
+
+        return pd.DataFrame(
+            [p.to_dict() for p in self.points],
+            columns=["store_id", "sku_id", "date", "pred_qty"],
+        )
+
     @classmethod
     def from_points(cls, rows: list[dict[str, Any]]) -> "Forecast":
         return cls(points=[ForecastPoint.from_dict(r) for r in rows])
