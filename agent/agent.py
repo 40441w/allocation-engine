@@ -15,8 +15,9 @@ from collections import defaultdict
 from typing import Any
 
 import config
-from agent.tools import TOOL_REGISTRY, TOOL_SCHEMAS
+from agent.tools import TOOL_SCHEMAS, build_tool_registry
 from allocation_engine.adapters.decision_log_file import FileDecisionLog
+from allocation_engine.settings import Settings
 
 
 # 写入决策日志时只保留这些紧凑字段，避免把整段明细落盘。
@@ -221,7 +222,13 @@ def _route_rule_based(user_message: str) -> tuple[str, dict]:
     return "recommend_transfer", {}
 
 
-def _execute_tool(name: str, raw_args: str | dict, decision_log=None, question: str = "") -> dict:
+def _execute_tool(
+    name: str,
+    raw_args: str | dict,
+    registry: dict,
+    decision_log=None,
+    question: str = "",
+) -> dict:
     if isinstance(raw_args, str):
         try:
             args = json.loads(raw_args) if raw_args else {}
@@ -229,7 +236,7 @@ def _execute_tool(name: str, raw_args: str | dict, decision_log=None, question: 
             args = {}
     else:
         args = raw_args or {}
-    fn = TOOL_REGISTRY.get(name)
+    fn = registry.get(name)
     if fn is None:
         result: dict = {"error": f"unknown tool {name}"}
     else:
@@ -243,11 +250,16 @@ def _execute_tool(name: str, raw_args: str | dict, decision_log=None, question: 
     return result
 
 
-def _run_llm(user_message: str, history: list, cfg=config) -> dict:
+def _run_llm(
+    user_message: str,
+    history: list,
+    registry: dict,
+    decision_log,
+    settings: Settings,
+) -> dict:
     from openai import OpenAI
 
-    client = OpenAI(api_key=cfg.DEEPSEEK_API_KEY, base_url=cfg.DEEPSEEK_BASE_URL)
-    decision_log = FileDecisionLog(cfg.DECISION_LOG_PATH)
+    client = OpenAI(api_key=settings.deepseek_api_key, base_url=settings.deepseek_base_url)
 
     messages: list[dict] = [{"role": "system", "content": SYSTEM_PROMPT}]
     for h in history:
@@ -260,7 +272,7 @@ def _run_llm(user_message: str, history: list, cfg=config) -> dict:
 
     for _ in range(4):  # at most 4 tool-call rounds
         resp = client.chat.completions.create(
-            model=cfg.DEEPSEEK_MODEL,
+            model=settings.deepseek_model,
             messages=messages,
             tools=TOOL_SCHEMAS,
             tool_choice="auto",
@@ -289,7 +301,7 @@ def _run_llm(user_message: str, history: list, cfg=config) -> dict:
 
         for tc in tool_calls:
             name = tc.function.name
-            result = _execute_tool(name, tc.function.arguments, decision_log, user_message)
+            result = _execute_tool(name, tc.function.arguments, registry, decision_log, user_message)
             charts.extend(_charts_from_tool(name, result))
             messages.append(
                 {
@@ -306,26 +318,55 @@ def _run_llm(user_message: str, history: list, cfg=config) -> dict:
     return {"text": final_text, "charts": charts}
 
 
-def _run_rule_based(user_message: str, cfg=config) -> dict:
-    decision_log = FileDecisionLog(cfg.DECISION_LOG_PATH)
+def _run_rule_based(user_message: str, registry: dict, decision_log) -> dict:
     name, kwargs = _route_rule_based(user_message)
-    result = _execute_tool(name, kwargs, decision_log, user_message)
+    result = _execute_tool(name, kwargs, registry, decision_log, user_message)
     text = _summarise_rule_based(name, result)
     charts = _charts_from_tool(name, result)
     return {"text": text, "charts": charts}
 
 
-def run_agent(user_message: str, history: list | None = None, cfg=config) -> dict:
-    """Public entry point. Returns {'text', 'charts'}."""
-    history = history or []
-    if cfg.USE_LLM and cfg.DEEPSEEK_API_KEY:
+def dispatch(
+    user_message: str,
+    history: list,
+    *,
+    registry: dict,
+    decision_log,
+    settings: Settings,
+) -> dict:
+    """核心调度：在「已装配好」的 registry / decision_log / settings 上运行一轮对话。
+
+    门面是唯一装配者，这里只消费装配结果，自身不读全局状态——LLM 模式优先，
+    任何异常都自动降级到规则模式（保证无 key / 网络故障时 demo 仍端到端可用）。
+    """
+    if settings.use_llm and settings.deepseek_api_key:
         try:
-            return _run_llm(user_message, history, cfg)
+            return _run_llm(user_message, history, registry, decision_log, settings)
         except Exception as e:  # noqa: BLE001
-            fallback = _run_rule_based(user_message, cfg)
-            fallback["text"] = f"[LLM 调用失败，已切换规则模式：{e.__class__.__name__}]\n\n" + fallback["text"]
+            fallback = _run_rule_based(user_message, registry, decision_log)
+            fallback["text"] = (
+                f"[LLM 调用失败，已切换规则模式：{e.__class__.__name__}]\n\n" + fallback["text"]
+            )
             return fallback
-    return _run_rule_based(user_message, cfg)
+    return _run_rule_based(user_message, registry, decision_log)
+
+
+def run_agent(user_message: str, history: list | None = None, cfg=config) -> dict:
+    """向后兼容入口：用全局 config 装配一套默认依赖后委托给 dispatch。
+
+    新代码应优先使用 allocation_engine.facade.AllocationEngine。本函数保留是为了
+    让旧调用方与 `__main__` 烟测零改动。
+    """
+    settings = Settings.from_config(cfg)
+    registry = build_tool_registry()
+    decision_log = FileDecisionLog(settings.decision_log_path)
+    return dispatch(
+        user_message,
+        history or [],
+        registry=registry,
+        decision_log=decision_log,
+        settings=settings,
+    )
 
 
 if __name__ == "__main__":

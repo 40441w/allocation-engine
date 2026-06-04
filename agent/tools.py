@@ -6,6 +6,8 @@ are optional — when omitted the tools return aggregate views.
 """
 from __future__ import annotations
 
+from functools import partial
+
 import pandas as pd
 
 from allocation_engine.adapters.repository_sql import create_repository
@@ -124,7 +126,12 @@ def recommend_transfer(forecaster=None, optimizer=None, cost_model=None) -> dict
 def recommend_clearance(threshold: float | None = None, forecaster=None, clearance_policy=None) -> dict:
     """Flag (store, sku) pairs predicted to sell less than `threshold` of stock."""
     forecaster = forecaster or default_forecaster()
-    policy = clearance_policy or default_clearance_policy(threshold)
+    # 显式 threshold 视为单次覆盖：即便注入了清仓策略，调用方/LLM 给定阈值时也以
+    # 该阈值临时构造策略（与重构前单实现时的行为一致）；未给阈值才用注入的策略。
+    if threshold is not None:
+        policy = default_clearance_policy(threshold)
+    else:
+        policy = clearance_policy or default_clearance_policy(None)
 
     demand = forecaster.predict_all().aggregate_demand()
     stores, skus, inventory = _load_optimization_inputs()
@@ -142,6 +149,36 @@ TOOL_REGISTRY = {
     "recommend_transfer": recommend_transfer,
     "recommend_clearance": recommend_clearance,
 }
+
+
+def build_tool_registry(
+    *,
+    forecaster=None,
+    optimizer=None,
+    cost_model=None,
+    clearance_policy=None,
+) -> dict:
+    """把四个能力预绑定到工具函数，返回一份「装配好」的工具表。
+
+    门面在构造时调用一次，之后 Agent 只认这张表、不再触碰全局默认装配——这是
+    「改装配即切实现、调用方零改动」落到 Agent 层的具体做法。任一能力传 None 时
+    回退到默认装配，因此不传参 == 现有行为（query_sales 不依赖能力，原样放入）。
+    """
+    return {
+        "query_sales": query_sales,
+        "forecast_demand": partial(forecast_demand, forecaster=forecaster),
+        "recommend_transfer": partial(
+            recommend_transfer,
+            forecaster=forecaster,
+            optimizer=optimizer,
+            cost_model=cost_model,
+        ),
+        "recommend_clearance": partial(
+            recommend_clearance,
+            forecaster=forecaster,
+            clearance_policy=clearance_policy,
+        ),
+    }
 
 
 TOOL_SCHEMAS = [

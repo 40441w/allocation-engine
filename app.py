@@ -1,7 +1,10 @@
 """Streamlit UI for the inventory-transfer demo.
 
 Left column: chat (input + history + 3 preset buttons).
-Right column: dashboard rendering the charts returned by run_agent.
+Right column: dashboard rendering the charts returned by the engine facade.
+
+UI 只依赖 allocation_engine.facade.AllocationEngine（公共门面），不再直接触碰
+Agent / 工具 / 全局 config 的装配细节。
 """
 from __future__ import annotations
 
@@ -9,7 +12,7 @@ import pandas as pd
 import streamlit as st
 
 import config
-from agent.agent import run_agent
+from allocation_engine.facade import AllocationEngine
 
 
 PRESETS = [
@@ -38,11 +41,17 @@ def _render_chart(chart: dict) -> None:
         st.dataframe(df)
 
 
+@st.cache_resource
+def _get_engine() -> AllocationEngine:
+    """整个会话共用一个门面实例（默认装配 == 现有行为）。"""
+    return AllocationEngine()
+
+
 def _process(message: str) -> None:
     st.session_state.messages.append({"role": "user", "content": message})
     history = st.session_state.messages[:-1]
     with st.spinner("助手正在思考…"):
-        result = run_agent(message, history)
+        result = _get_engine().ask(message, history)
     st.session_state.messages.append({"role": "assistant", "content": result["text"]})
     st.session_state.charts = result.get("charts", [])
 
