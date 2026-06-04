@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from agent.agent import dispatch
 from agent.tools import build_tool_registry
+from allocation_engine import CONTRACT_VERSION
 from allocation_engine.adapters.decision_log_file import FileDecisionLog
 from allocation_engine.capabilities import (
     ClearancePolicy,
@@ -34,6 +35,9 @@ class AllocationEngine:
 
     构造参数全部可选；不传即用 Settings 装出与重构前一致的默认实现。
     """
+
+    #: 对外公共契约版本，供调用方做兼容性判断（见 allocation_engine.CONTRACT_VERSION）。
+    contract_version = CONTRACT_VERSION
 
     def __init__(
         self,

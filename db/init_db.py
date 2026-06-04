@@ -14,57 +14,7 @@ from sqlalchemy.exc import OperationalError
 
 import config
 from data.generate_data import generate
-
-
-_DDL_MYSQL = [
-    """
-    CREATE TABLE stores (
-        store_id   INT PRIMARY KEY,
-        store_name VARCHAR(50) NOT NULL,
-        city       VARCHAR(20) NOT NULL,
-        capacity   INT NOT NULL
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
-    """,
-    """
-    CREATE TABLE skus (
-        sku_id      INT PRIMARY KEY,
-        sku_name    VARCHAR(50) NOT NULL,
-        category    VARCHAR(20) NOT NULL,
-        buyout_cost DECIMAL(10,2) NOT NULL,
-        list_price  DECIMAL(10,2) NOT NULL
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
-    """,
-    """
-    CREATE TABLE sales (
-        dt        DATE NOT NULL,
-        store_id  INT NOT NULL,
-        sku_id    INT NOT NULL,
-        qty       INT NOT NULL,
-        price     DECIMAL(10,2) NOT NULL,
-        on_promo  TINYINT NOT NULL,
-        PRIMARY KEY (dt, store_id, sku_id),
-        INDEX idx_store_sku (store_id, sku_id),
-        INDEX idx_dt (dt)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
-    """,
-    """
-    CREATE TABLE inventory (
-        store_id INT NOT NULL,
-        sku_id   INT NOT NULL,
-        on_hand  INT NOT NULL,
-        PRIMARY KEY (store_id, sku_id)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
-    """,
-]
-
-_DDL_SQLITE = [
-    "CREATE TABLE stores (store_id INTEGER PRIMARY KEY, store_name TEXT NOT NULL, city TEXT NOT NULL, capacity INTEGER NOT NULL)",
-    "CREATE TABLE skus (sku_id INTEGER PRIMARY KEY, sku_name TEXT NOT NULL, category TEXT NOT NULL, buyout_cost REAL NOT NULL, list_price REAL NOT NULL)",
-    "CREATE TABLE sales (dt DATE NOT NULL, store_id INTEGER NOT NULL, sku_id INTEGER NOT NULL, qty INTEGER NOT NULL, price REAL NOT NULL, on_promo INTEGER NOT NULL, PRIMARY KEY (dt, store_id, sku_id))",
-    "CREATE INDEX idx_store_sku ON sales(store_id, sku_id)",
-    "CREATE INDEX idx_dt ON sales(dt)",
-    "CREATE TABLE inventory (store_id INTEGER NOT NULL, sku_id INTEGER NOT NULL, on_hand INTEGER NOT NULL, PRIMARY KEY (store_id, sku_id))",
-]
+from migrations import apply_all
 
 
 def _connect_with_retry(url: str, retries: int = 30, delay: float = 2.0) -> Engine:
@@ -83,7 +33,8 @@ def _connect_with_retry(url: str, retries: int = 30, delay: float = 2.0) -> Engi
 
 
 def _drop_all(engine: Engine, is_sqlite: bool) -> None:
-    tables = ["sales", "inventory", "skus", "stores"]
+    # 同时丢弃 schema_migrations，使全量重建后迁移能从头重跑（重建语义保持幂等）。
+    tables = ["sales", "inventory", "skus", "stores", "schema_migrations"]
     with engine.begin() as conn:
         if not is_sqlite:
             conn.execute(text("SET FOREIGN_KEY_CHECKS = 0"))
@@ -94,10 +45,9 @@ def _drop_all(engine: Engine, is_sqlite: bool) -> None:
 
 
 def _create_schema(engine: Engine, is_sqlite: bool) -> None:
-    ddl = _DDL_SQLITE if is_sqlite else _DDL_MYSQL
-    with engine.begin() as conn:
-        for stmt in ddl:
-            conn.execute(text(stmt))
+    # 建表 DDL 的唯一事实来源是 migrations/ 下的编号迁移脚本（数据 schema 版本线）。
+    applied = apply_all(engine, is_sqlite)
+    print(f"[init_db] migrations applied: {applied or '(none new)'}")
 
 
 def _bulk_load(engine: Engine, frames: dict[str, pd.DataFrame]) -> None:
